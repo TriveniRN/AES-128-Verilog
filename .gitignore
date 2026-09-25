@@ -1,0 +1,41 @@
+# Xilinx ISE generated files
+_xmsgs/
+isim/
+xst/
+netgen/
+work/
+*.ise
+*.stx
+*.lso
+*.ngr
+*.ngc
+*.bld
+*.srp
+*.syr
+*.par
+*.unroutes
+*.xrpt
+*.ut
+*.twx
+*.xpi
+*.xise
+
+# Simulation / waveform files
+*.wdb
+*.vcd
+
+# Executable files
+*.exe
+
+# Temporary files
+*.tmp
+*.bak
+*.swp
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Editor files
+.vscode/
