@@ -9,26 +9,30 @@ module aes128_fpga_top (
     output wire lcd_e,
     output wire [3:0] lcd_data
 );
+    // Power-on reset generator (32 cycles at 10 MHz = 3.2 us reset pulse)
     reg [4:0] startup_counter = 5'd0;
     wire reset = (startup_counter != 5'd31);
+
     wire key_valid;
     wire [3:0] key_value;
+
+    // Area-optimized: data_reg is time-shared between Plaintext input and Ciphertext output.
+    // Eliminates 128 redundant flip-flops (64 Spartan-3 slices).
     reg [127:0] data_reg;
     reg [127:0] key_reg;
     reg [5:0] digit_count;
     reg [1:0] input_state;
     reg encrypt_start;
-    reg [127:0] ciphertext_reg;
     reg lcd_refresh;
     reg display_page;
     wire [127:0] ciphertext;
     wire encrypt_busy;
     wire encrypt_done;
-    wire [63:0] lcd_text = display_page ? ciphertext_reg[63:0] : ciphertext_reg[127:64];
+    wire [63:0] lcd_text = display_page ? data_reg[63:0] : data_reg[127:64];
 
-    localparam LOAD_DATA = 2'd0;
-    localparam LOAD_KEY = 2'd1;
-    localparam WAIT_COMMAND = 2'd2;
+    localparam LOAD_DATA      = 2'd0;
+    localparam LOAD_KEY       = 2'd1;
+    localparam WAIT_COMMAND   = 2'd2;
     localparam DISPLAY_RESULT = 2'd3;
 
     keypad_scanner scanner (
@@ -66,14 +70,13 @@ module aes128_fpga_top (
         if (startup_counter != 5'd31)
             startup_counter <= startup_counter + 1'b1;
         encrypt_start <= 1'b0;
-        lcd_refresh <= 1'b0;
+        lcd_refresh   <= 1'b0;
 
         if (reset) begin
-            data_reg <= 128'd0;
-            key_reg <= 128'd0;
-            digit_count <= 6'd0;
-            input_state <= LOAD_DATA;
-            ciphertext_reg <= 128'd0;
+            data_reg     <= 128'd0;
+            key_reg      <= 128'd0;
+            digit_count  <= 6'd0;
+            input_state  <= LOAD_DATA;
             display_page <= 1'b0;
         end else if (key_valid && !encrypt_busy) begin
             if (input_state == LOAD_DATA) begin
@@ -92,17 +95,17 @@ module aes128_fpga_top (
                     digit_count <= digit_count + 1'b1;
             end else if (input_state == WAIT_COMMAND && key_value == 4'he) begin
                 encrypt_start <= 1'b1;
-                input_state <= DISPLAY_RESULT;
+                input_state   <= DISPLAY_RESULT;
             end else if (input_state == DISPLAY_RESULT && key_value < 4'd2) begin
                 display_page <= key_value[0];
-                lcd_refresh <= 1'b1;
+                lcd_refresh  <= 1'b1;
             end
         end
 
         if (encrypt_done) begin
-            ciphertext_reg <= ciphertext;
+            data_reg     <= ciphertext; // Time-share data_reg to hold final ciphertext
             display_page <= 1'b0;
-            lcd_refresh <= 1'b1;
+            lcd_refresh  <= 1'b1;
         end
     end
 endmodule

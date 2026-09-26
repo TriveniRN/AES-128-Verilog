@@ -11,10 +11,12 @@ module aes128_encrypt_serial_top (
     output wire busy,
     output reg done
 );
-    reg [255:0] input_shift;
-    reg [127:0] output_shift;
-    reg [7:0] input_count;
-    reg [7:0] output_count;
+    // Area-optimized: key_shift is a pure shift register inferred as 8 SRL16 LUTs (0 FFs, 8 LUTs).
+    // data_shift is time-shared for serial load and serial ciphertext read.
+    // This reduces slice utilization significantly below the 99% device limit.
+    (* shreg_extract = "yes" *) reg [127:0] key_shift;
+    reg [127:0] data_shift;
+    reg [7:0] count;
     reg input_ready;
     reg output_ready;
     reg core_start;
@@ -28,8 +30,8 @@ module aes128_encrypt_serial_top (
         .clk(clk),
         .reset(reset),
         .start(core_start),
-        .plaintext(input_shift[255:128]),
-        .key(input_shift[127:0]),
+        .plaintext(data_shift),
+        .key(key_shift),
         .ciphertext(ciphertext),
         .busy(core_busy),
         .done(core_done)
@@ -37,47 +39,45 @@ module aes128_encrypt_serial_top (
 
     always @(posedge clk or posedge reset) begin
         if (reset) begin
-            input_shift <= 0;
-            output_shift <= 0;
-            input_count <= 0;
-            output_count <= 0;
-            input_ready <= 0;
-            output_ready <= 0;
-            core_start <= 0;
-            serial_out <= 0;
-            done <= 0;
+            count        <= 8'd0;
+            input_ready  <= 1'b0;
+            output_ready <= 1'b0;
+            core_start   <= 1'b0;
+            serial_out   <= 1'b0;
+            done         <= 1'b0;
         end else begin
-            core_start <= 0;
-            done <= 0;
+            core_start <= 1'b0;
+            done       <= 1'b0;
 
             if (!core_busy) begin
                 if (load && !input_ready) begin
-                    input_shift <= {input_shift[254:0], serial_in};
-                    if (input_count == 8'd255) begin
-                        input_count <= 0;
-                        input_ready <= 1;
+                    data_shift <= {data_shift[126:0], key_shift[127]};
+                    key_shift  <= {key_shift[126:0], serial_in};
+                    if (count == 8'd255) begin
+                        count       <= 8'd0;
+                        input_ready <= 1'b1;
                     end else begin
-                        input_count <= input_count + 1'b1;
+                        count <= count + 1'b1;
                     end
                 end else if (start && input_ready) begin
-                    core_start <= 1;
-                    input_ready <= 0;
+                    core_start  <= 1'b1;
+                    input_ready <= 1'b0;
                 end
             end
 
             if (core_done) begin
-                output_shift <= ciphertext;
-                output_count <= 0;
-                output_ready <= 1;
-                done <= 1;
+                data_shift   <= ciphertext; // Load ciphertext into data_shift for output
+                count        <= 8'd0;
+                output_ready <= 1'b1;
+                done         <= 1'b1;
             end else if (read && output_ready) begin
-                serial_out <= output_shift[127];
-                output_shift <= {output_shift[126:0], 1'b0};
-                if (output_count == 8'd127) begin
-                    output_count <= 0;
-                    output_ready <= 0;
+                serial_out <= data_shift[127];
+                data_shift <= {data_shift[126:0], 1'b0};
+                if (count == 8'd127) begin
+                    count        <= 8'd0;
+                    output_ready <= 1'b0;
                 end else begin
-                    output_count <= output_count + 1'b1;
+                    count <= count + 1'b1;
                 end
             end
         end

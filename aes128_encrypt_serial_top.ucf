@@ -1,0 +1,18 @@
+# 10 MHz Clock Constraint for Spartan-3 XC3S50-4PQ208C
+NET "clk" LOC = "P79" | IOSTANDARD = LVCMOS33;
+NET "clk" TNM_NET = "sys_clk_grp";
+TIMESPEC TS_sys_clk = PERIOD "sys_clk_grp" 100 ns HIGH 50%;
+
+# 1. Reset Pin (Active-High with internal PULLDOWN)
+NET "reset"      LOC = "P141" | IOSTANDARD = LVCMOS33 | PULLDOWN;
+
+# 2. Serial Inputs
+NET "serial_in"  LOC = "P143" | IOSTANDARD = LVCMOS33;
+NET "load"       LOC = "P144" | IOSTANDARD = LVCMOS33;
+NET "start"      LOC = "P146" | IOSTANDARD = LVCMOS33;
+NET "read"       LOC = "P147" | IOSTANDARD = LVCMOS33;
+
+# 3. Status and Data Outputs
+NET "serial_out" LOC = "P138" | IOSTANDARD = LVCMOS33 | DRIVE = 12 | SLEW = SLOW;
+NET "busy"       LOC = "P139" | IOSTANDARD = LVCMOS33 | DRIVE = 12 | SLEW = SLOW;
+NET "done"       LOC = "P140" | IOSTANDARD = LVCMOS33 | DRIVE = 12 | SLEW = SLOW;

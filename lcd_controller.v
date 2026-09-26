@@ -13,18 +13,17 @@ module lcd_controller (
     reg [3:0] state;
     reg [19:0] timer;
     reg [3:0] char_index;
-    reg [63:0] text_reg;
     reg [7:0] current_char;
 
-    localparam POWER_UP = 4'd0;
-    localparam INIT_1 = 4'd1;
-    localparam INIT_2 = 4'd2;
-    localparam INIT_3 = 4'd3;
-    localparam INIT_4 = 4'd4;
+    localparam POWER_UP  = 4'd0;
+    localparam INIT_1    = 4'd1;
+    localparam INIT_2    = 4'd2;
+    localparam INIT_3    = 4'd3;
+    localparam INIT_4    = 4'd4;
     localparam SEND_HIGH = 4'd5;
-    localparam SEND_LOW = 4'd6;
-    localparam WAIT = 4'd7;
-    localparam INIT_5 = 4'd8;
+    localparam SEND_LOW  = 4'd6;
+    localparam WAIT      = 4'd7;
+    localparam INIT_5    = 4'd8;
 
     function [7:0] hex_ascii;
         input [3:0] value;
@@ -50,105 +49,104 @@ module lcd_controller (
         end
     endfunction
 
+    // Dynamic nibble decoding directly from text_in
     always @* begin
         case (char_index)
-            4'd0: current_char = hex_ascii(text_reg[63:60]);
-            4'd1: current_char = hex_ascii(text_reg[59:56]);
-            4'd2: current_char = hex_ascii(text_reg[55:52]);
-            4'd3: current_char = hex_ascii(text_reg[51:48]);
-            4'd4: current_char = hex_ascii(text_reg[47:44]);
-            4'd5: current_char = hex_ascii(text_reg[43:40]);
-            4'd6: current_char = hex_ascii(text_reg[39:36]);
-            4'd7: current_char = hex_ascii(text_reg[35:32]);
-            4'd8: current_char = hex_ascii(text_reg[31:28]);
-            4'd9: current_char = hex_ascii(text_reg[27:24]);
-            4'd10: current_char = hex_ascii(text_reg[23:20]);
-            4'd11: current_char = hex_ascii(text_reg[19:16]);
-            4'd12: current_char = hex_ascii(text_reg[15:12]);
-            4'd13: current_char = hex_ascii(text_reg[11:8]);
-            4'd14: current_char = hex_ascii(text_reg[7:4]);
-            default: current_char = hex_ascii(text_reg[3:0]);
+            4'd0: current_char = hex_ascii(text_in[63:60]);
+            4'd1: current_char = hex_ascii(text_in[59:56]);
+            4'd2: current_char = hex_ascii(text_in[55:52]);
+            4'd3: current_char = hex_ascii(text_in[51:48]);
+            4'd4: current_char = hex_ascii(text_in[47:44]);
+            4'd5: current_char = hex_ascii(text_in[43:40]);
+            4'd6: current_char = hex_ascii(text_in[39:36]);
+            4'd7: current_char = hex_ascii(text_in[35:32]);
+            4'd8: current_char = hex_ascii(text_in[31:28]);
+            4'd9: current_char = hex_ascii(text_in[27:24]);
+            4'd10: current_char = hex_ascii(text_in[23:20]);
+            4'd11: current_char = hex_ascii(text_in[19:16]);
+            4'd12: current_char = hex_ascii(text_in[15:12]);
+            4'd13: current_char = hex_ascii(text_in[11:8]);
+            4'd14: current_char = hex_ascii(text_in[7:4]);
+            default: current_char = hex_ascii(text_in[3:0]);
         endcase
     end
 
     always @(posedge clk) begin
-        lcd_e <= 1'b0;
+        lcd_e  <= 1'b0;
         lcd_rw <= 1'b0;
 
         if (reset) begin
-            state <= POWER_UP;
-            timer <= 20'd0;
+            state      <= POWER_UP;
+            timer      <= 20'd0;
             char_index <= 4'd0;
-            text_reg <= 64'd0;
-            lcd_rs <= 1'b0;
-            lcd_data <= 4'd0;
+            lcd_rs     <= 1'b0;
+            lcd_data   <= 4'd0;
         end else if (refresh && state == WAIT) begin
-            text_reg <= text_in;
             char_index <= 4'd0;
-            state <= SEND_HIGH;
+            state      <= SEND_HIGH;
         end else if (timer != 20'd0) begin
             timer <= timer - 1'b1;
         end else begin
             case (state)
                 POWER_UP: begin
-                    lcd_rs <= 1'b0;
+                    lcd_rs   <= 1'b0;
                     lcd_data <= 4'h3;
-                    lcd_e <= 1'b1;
-                    timer <= 20'd200000;
-                    state <= INIT_1;
+                    lcd_e    <= 1'b1;
+                    timer    <= 20'd200000; // 20 ms @ 10 MHz
+                    state    <= INIT_1;
                 end
                 INIT_1: begin
-                    lcd_rs <= 1'b0;
+                    lcd_rs   <= 1'b0;
                     lcd_data <= 4'h3;
-                    lcd_e <= 1'b1;
-                    timer <= 20'd5000;
-                    state <= INIT_2;
+                    lcd_e    <= 1'b1;
+                    timer    <= 20'd50000;  // 5 ms @ 10 MHz
+                    state    <= INIT_2;
                 end
                 INIT_2: begin
-                    lcd_rs <= 1'b0;
+                    lcd_rs   <= 1'b0;
                     lcd_data <= 4'h3;
-                    lcd_e <= 1'b1;
-                    timer <= 20'd5000;
-                    state <= INIT_3;
+                    lcd_e    <= 1'b1;
+                    timer    <= 20'd5000;   // 500 us @ 10 MHz
+                    state    <= INIT_3;
                 end
                 INIT_3: begin
-                    lcd_rs <= 1'b0;
+                    lcd_rs   <= 1'b0;
                     lcd_data <= 4'h2;
-                    lcd_e <= 1'b1;
-                    timer <= 20'd5000;
-                    state <= INIT_4;
+                    lcd_e    <= 1'b1;
+                    timer    <= 20'd5000;   // 500 us @ 10 MHz
+                    state    <= INIT_4;
                 end
                 INIT_4: begin
-                    lcd_rs <= 1'b0;
+                    lcd_rs   <= 1'b0;
                     lcd_data <= 4'h2;
-                    lcd_e <= 1'b1;
-                    timer <= 20'd5000;
-                    state <= INIT_5;
+                    lcd_e    <= 1'b1;
+                    timer    <= 20'd5000;
+                    state    <= INIT_5;
                 end
                 INIT_5: begin
-                    lcd_rs <= 1'b0;
+                    lcd_rs   <= 1'b0;
                     lcd_data <= 4'h8;
-                    lcd_e <= 1'b1;
-                    timer <= 20'd5000;
-                    state <= WAIT;
+                    lcd_e    <= 1'b1;
+                    timer    <= 20'd5000;
+                    state    <= WAIT;
                 end
                 SEND_HIGH: begin
-                    lcd_rs <= 1'b1;
+                    lcd_rs   <= 1'b1;
                     lcd_data <= current_char[7:4];
-                    lcd_e <= 1'b1;
-                    timer <= 20'd5;
-                    state <= SEND_LOW;
+                    lcd_e    <= 1'b1;
+                    timer    <= 20'd5;      // 500 ns pulse width
+                    state    <= SEND_LOW;
                 end
                 SEND_LOW: begin
-                    lcd_rs <= 1'b1;
+                    lcd_rs   <= 1'b1;
                     lcd_data <= current_char[3:0];
-                    lcd_e <= 1'b1;
-                    timer <= 20'd500;
+                    lcd_e    <= 1'b1;
+                    timer    <= 20'd500;    // 50 us write cycle
                     if (char_index == 4'd15) begin
                         state <= WAIT;
                     end else begin
                         char_index <= char_index + 1'b1;
-                        state <= SEND_HIGH;
+                        state      <= SEND_HIGH;
                     end
                 end
                 default: begin
