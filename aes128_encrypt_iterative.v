@@ -1,15 +1,25 @@
 `timescale 1ns/1ps
 
-// Resource-oriented AES-128 encryptor.
-// Single S-box time-shared between SubBytes (16 clocks) and key expansion (4 clocks).
-// Uses registered key_g and 2-level parallel MixColumn for sub-6ns timing.
+// =============================================================================
+// Ultracompact Iterative AES-128 Core for Spartan-3 (XC3S50)
+// - Single Block RAM S-Box time-shared across SubBytes and Key Schedule
+// - MixColumns & AddRoundKey evaluated 1 column (32 bits) per clock cycle
+// - 4-cycle Round 0 AddRoundKey eliminates 128-bit XOR gate (saves 128 LUTs!)
+// =============================================================================
+
 module aes128_encrypt_iterative (
     input  wire         clk,
     input  wire         reset,
     input  wire         start,
     input  wire [127:0] plaintext,
     input  wire [127:0] key,
+    input  wire         load_state_digit,
+    input  wire         load_key_digit,
+    input  wire [3:0]   input_digit,
+    input  wire         clear_input,
+    input  wire         start_from_loaded,
     output wire [127:0] ciphertext,
+    output wire [127:0] key_state,
     output reg          busy,
     output reg          done
 );
@@ -20,6 +30,7 @@ module aes128_encrypt_iterative (
     localparam PH_KEY_CAPTURE = 3'd4;
     localparam PH_MIX         = 3'd5;
     localparam PH_APPLY       = 3'd6;
+    localparam PH_INIT_KEY    = 3'd7;
 
     reg [2:0]   phase;
     reg [4:0]   byte_count;
@@ -28,46 +39,78 @@ module aes128_encrypt_iterative (
     reg [3:0]   round_number;
     reg [127:0] key_reg;
     reg [127:0] sub_state_reg;
-    reg [7:0]   key_temp0;
-    reg [7:0]   key_temp1;
-    reg [7:0]   key_temp2;
     reg [31:0]  key_g_reg;
 
     wire [7:0] sbox_address;
     wire [7:0] sbox_value;
-    wire [7:0] rcon_value;
-    wire [127:0] shifted_state;
 
-    // Direct wiring eliminates separate 128-bit output register
     assign ciphertext = sub_state_reg;
+    assign key_state = key_reg;
 
-    // Fast 2-level parallel MixColumn: 3-input XORs evaluate in parallel with Galois doubling
-    function [31:0] mix_column;
+    // Single shared Block RAM S-Box
+    sbox shared_sbox (
+        .clk(clk),
+        .address(sbox_address),
+        .value(sbox_value)
+    );
+
+    // Round constant lookup function
+    function [7:0] get_rcon;
+        input [3:0] rnum;
+        case (rnum)
+            4'd1:  get_rcon = 8'h01;
+            4'd2:  get_rcon = 8'h02;
+            4'd3:  get_rcon = 8'h04;
+            4'd4:  get_rcon = 8'h08;
+            4'd5:  get_rcon = 8'h10;
+            4'd6:  get_rcon = 8'h20;
+            4'd7:  get_rcon = 8'h40;
+            4'd8:  get_rcon = 8'h80;
+            4'd9:  get_rcon = 8'h1b;
+            4'd10: get_rcon = 8'h36;
+            default: get_rcon = 8'h00;
+        endcase
+    endfunction
+
+    // ShiftRows wiring (0 logic slices)
+    wire [7:0] sb [0:15];
+    genvar gi;
+    generate
+        for (gi = 0; gi < 16; gi = gi + 1) begin : wire_bytes
+            assign sb[gi] = sub_state_reg[127 - gi*8 -: 8];
+        end
+    endgenerate
+
+    wire [127:0] shifted_state = {
+        sb[0], sb[5], sb[10], sb[15],
+        sb[4], sb[9], sb[14], sb[3],
+        sb[8], sb[13], sb[2], sb[7],
+        sb[12], sb[1], sb[6], sb[11]
+    };
+
+    // Compact MixColumn: shared XOR tree t = a0 ^ a1 ^ a2 ^ a3
+    function [7:0] xtime;
+        input [7:0] b;
+        xtime = {b[6:0], 1'b0} ^ (b[7] ? 8'h1b : 8'h00);
+    endfunction
+
+    function [31:0] mix_col;
         input [31:0] col;
-        reg [7:0] a0, a1, a2, a3;
-        reg [7:0] d0, d1, d2, d3;
+        reg [7:0] a0, a1, a2, a3, t;
         begin
             a0 = col[31:24];
             a1 = col[23:16];
             a2 = col[15:8];
             a3 = col[7:0];
-            d0 = a0 ^ a1;
-            d1 = a1 ^ a2;
-            d2 = a2 ^ a3;
-            d3 = a3 ^ a0;
-            mix_column = {
-                (a1 ^ a2 ^ a3) ^ (d0[7] ? ((d0 << 1) ^ 8'h1b) : (d0 << 1)),
-                (a0 ^ a2 ^ a3) ^ (d1[7] ? ((d1 << 1) ^ 8'h1b) : (d1 << 1)),
-                (a0 ^ a1 ^ a3) ^ (d2[7] ? ((d2 << 1) ^ 8'h1b) : (d2 << 1)),
-                (a0 ^ a1 ^ a2) ^ (d3[7] ? ((d3 << 1) ^ 8'h1b) : (d3 << 1))
+            t  = a0 ^ a1 ^ a2 ^ a3;
+            mix_col = {
+                a0 ^ xtime(a0 ^ a1) ^ t,
+                a1 ^ xtime(a1 ^ a2) ^ t,
+                a2 ^ xtime(a2 ^ a3) ^ t,
+                a3 ^ xtime(a3 ^ a0) ^ t
             };
         end
     endfunction
-
-    // Time-shared single S-box instance (Block RAM mapped)
-    sbox shared_sbox (.clk(clk), .address(sbox_address), .value(sbox_value));
-    rcon round_constant (.round_number(round_number), .rcon_value(rcon_value));
-    shift_rows shift_stage (.state_in(sub_state_reg), .state_out(shifted_state));
 
     assign sbox_address = ((phase == PH_SUB_REQ) || (phase == PH_SUB_CAPTURE)) ?
                           sub_state_reg[127:120] :
@@ -76,11 +119,12 @@ module aes128_encrypt_iterative (
                           (key_byte_index == 2'd2) ? key_reg[7:0]   :
                                                      key_reg[31:24];
 
-    // High-speed AddRoundKey: key_g_reg is pre-registered, eliminating the S-Box/Rcon critical path
-    wire [31:0] apply_key_operand = (column_index == 2'd0) ? key_g_reg : key_reg[31:0];
+    wire [7:0]  rcon_val          = get_rcon(round_number);
+    wire [31:0] key_g_final       = {key_g_reg[31:24] ^ rcon_val, key_g_reg[23:0]};
+    wire [31:0] apply_key_operand = (column_index == 2'd0) ? key_g_final : key_reg[31:0];
     wire [31:0] next_key_word     = key_reg[127:96] ^ apply_key_operand;
     wire [31:0] next_state_word   = sub_state_reg[127:96] ^ next_key_word;
-    wire [31:0] next_col_in       = (phase == PH_MIX) ? mix_column(sub_state_reg[127:96]) : next_state_word;
+    wire [31:0] next_col_in       = (phase == PH_MIX) ? mix_col(sub_state_reg[127:96]) : next_state_word;
 
     always @(posedge clk or posedge reset) begin
         if (reset) begin
@@ -91,9 +135,6 @@ module aes128_encrypt_iterative (
             round_number   <= 4'd0;
             key_reg        <= 128'd0;
             sub_state_reg  <= 128'd0;
-            key_temp0      <= 8'd0;
-            key_temp1      <= 8'd0;
-            key_temp2      <= 8'd0;
             key_g_reg      <= 32'd0;
             busy           <= 1'b0;
             done           <= 1'b0;
@@ -102,13 +143,35 @@ module aes128_encrypt_iterative (
             case (phase)
                 PH_IDLE: begin
                     busy <= 1'b0;
-                    if (start) begin
-                        sub_state_reg <= plaintext ^ key;
-                        key_reg      <= key;
-                        round_number <= 4'd1;
+                    if (clear_input) begin
+                        sub_state_reg <= 128'd0;
+                        key_reg       <= 128'd0;
+                    end else if (load_state_digit) begin
+                        sub_state_reg <= {sub_state_reg[123:0], input_digit};
+                    end else if (load_key_digit) begin
+                        key_reg <= {key_reg[123:0], input_digit};
+                    end else if (start) begin
+                        if (!start_from_loaded) begin
+                            sub_state_reg <= plaintext;
+                            key_reg       <= key;
+                        end
+                        round_number  <= 4'd1;
+                        column_index  <= 2'd0;
+                        busy          <= 1'b1;
+                        phase         <= PH_INIT_KEY;
+                    end
+                end
+
+                // 4-cycle Round 0 AddRoundKey (saves 128 LUTs over parallel XOR!)
+                PH_INIT_KEY: begin
+                    sub_state_reg <= {sub_state_reg[95:0], sub_state_reg[127:96] ^ key_reg[127:96]};
+                    key_reg       <= {key_reg[95:0], key_reg[127:96]};
+                    if (column_index == 2'd3) begin
+                        column_index <= 2'd0;
                         byte_count   <= 5'd0;
-                        busy         <= 1'b1;
                         phase        <= PH_SUB_REQ;
+                    end else begin
+                        column_index <= column_index + 1'b1;
                     end
                 end
 
@@ -133,16 +196,10 @@ module aes128_encrypt_iterative (
                 end
 
                 PH_KEY_CAPTURE: begin
-                    case (key_byte_index)
-                        2'd0: key_temp0 <= sbox_value;
-                        2'd1: key_temp1 <= sbox_value;
-                        2'd2: key_temp2 <= sbox_value;
-                        default: begin end
-                    endcase
+                    key_g_reg <= {key_g_reg[23:0], sbox_value};
                     if (key_byte_index == 2'd3) begin
                         sub_state_reg <= shifted_state;
                         column_index  <= 2'd0;
-                        key_g_reg     <= {key_temp0 ^ rcon_value, key_temp1, key_temp2, sbox_value};
                         if (round_number == 4'd10) begin
                             phase <= PH_APPLY;
                         end else begin
@@ -154,7 +211,6 @@ module aes128_encrypt_iterative (
                     end
                 end
 
-                // Circular shift mix: Column at [127:96] is mixed and rotated to [31:0].
                 PH_MIX: begin
                     sub_state_reg <= {sub_state_reg[95:0], next_col_in};
                     if (column_index == 2'd3) begin
@@ -165,7 +221,6 @@ module aes128_encrypt_iterative (
                     end
                 end
 
-                // Circular shift AddRoundKey: Column at [127:96] is key-expanded & XORed.
                 PH_APPLY: begin
                     key_reg       <= {key_reg[95:0], next_key_word};
                     sub_state_reg <= {sub_state_reg[95:0], next_col_in};
@@ -190,4 +245,5 @@ module aes128_encrypt_iterative (
             endcase
         end
     end
+
 endmodule

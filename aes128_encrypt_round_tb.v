@@ -17,7 +17,13 @@ module aes128_encrypt_rounds_tb;
         .start(start),
         .plaintext(plaintext),
         .key(key),
+        .load_state_digit(1'b0),
+        .load_key_digit(1'b0),
+        .input_digit(4'd0),
+        .clear_input(1'b0),
+        .start_from_loaded(1'b0),
         .ciphertext(ciphertext),
+        .key_state(),
         .busy(busy),
         .done(done)
     );

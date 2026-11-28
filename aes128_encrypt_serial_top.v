@@ -32,7 +32,13 @@ module aes128_encrypt_serial_top (
         .start(core_start),
         .plaintext(data_shift),
         .key(key_shift),
+        .load_state_digit(1'b0),
+        .load_key_digit(1'b0),
+        .input_digit(4'd0),
+        .clear_input(1'b0),
+        .start_from_loaded(1'b0),
         .ciphertext(ciphertext),
+        .key_state(),
         .busy(core_busy),
         .done(core_done)
     );

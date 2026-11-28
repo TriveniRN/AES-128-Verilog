@@ -1,158 +1,188 @@
 `timescale 1ns/1ps
 
 module lcd_controller (
-    input wire clk,
-    input wire reset,
-    input wire refresh,
-    input wire [63:0] text_in,
-    output reg lcd_rs,
-    output reg lcd_rw,
-    output reg lcd_e,
-    output reg [3:0] lcd_data
+    input  wire       clk,          // 10 MHz system clock
+    input  wire       reset,
+    output reg  [4:0] char_index,   // Current character index (0..31)
+    input  wire [7:0] char_ascii,   // Combinational ASCII character from top
+    output reg        frame_done,   // 1-cycle pulse when full 32-char screen refresh completes
+    output reg        lcd_rs,       // Register Select (0=Cmd, 1=Data)
+    output wire       lcd_rw,       // Read/Write (tied to GND)
+    output reg        lcd_e,        // Enable strobe
+    output reg  [3:0] lcd_data      // 4-bit Data Bus
 );
-    reg [3:0] state;
-    reg [19:0] timer;
-    reg [3:0] char_index;
-    reg [7:0] current_char;
+    assign lcd_rw = 1'b0; // Write only
 
-    localparam POWER_UP  = 4'd0;
-    localparam INIT_1    = 4'd1;
-    localparam INIT_2    = 4'd2;
-    localparam INIT_3    = 4'd3;
-    localparam INIT_4    = 4'd4;
-    localparam SEND_HIGH = 4'd5;
-    localparam SEND_LOW  = 4'd6;
-    localparam WAIT      = 4'd7;
-    localparam INIT_5    = 4'd8;
+    // 10 us prescaler tick generator (100 clock cycles @ 10 MHz)
+    reg [6:0] pre_cnt;
+    wire tick_10us = (pre_cnt == 7'd99);
+    always @(posedge clk) begin
+        if (reset || tick_10us)
+            pre_cnt <= 7'd0;
+        else
+            pre_cnt <= pre_cnt + 1'b1;
+    end
 
-    function [7:0] hex_ascii;
-        input [3:0] value;
-        begin
-            case (value)
-                4'h0: hex_ascii = "0";
-                4'h1: hex_ascii = "1";
-                4'h2: hex_ascii = "2";
-                4'h3: hex_ascii = "3";
-                4'h4: hex_ascii = "4";
-                4'h5: hex_ascii = "5";
-                4'h6: hex_ascii = "6";
-                4'h7: hex_ascii = "7";
-                4'h8: hex_ascii = "8";
-                4'h9: hex_ascii = "9";
-                4'hA: hex_ascii = "A";
-                4'hB: hex_ascii = "B";
-                4'hC: hex_ascii = "C";
-                4'hD: hex_ascii = "D";
-                4'hE: hex_ascii = "E";
-                default: hex_ascii = "F";
-            endcase
-        end
-    endfunction
+    // FSM States
+    localparam S_PWR_WAIT  = 3'd0;
+    localparam S_INIT_NIB  = 3'd1;
+    localparam S_INIT_CMD  = 3'd2;
+    localparam S_IDLE      = 3'd3;
+    localparam S_SEND_HIGH = 3'd4;
+    localparam S_SEND_LOW  = 3'd5;
+    localparam S_EXEC_WAIT = 3'd6;
 
-    // Dynamic nibble decoding directly from text_in
+    reg [2:0]  state;
+    reg [1:0]  init_nib_idx;
+    reg [1:0]  init_cmd_idx;
+    reg        in_init_seq;
+    reg [5:0]  step;
+    reg [11:0] timer; // Counts in 10 us units
+
+    // Initial 4-bit nibbles
+    reg [3:0] nib_val;
     always @* begin
-        case (char_index)
-            4'd0: current_char = hex_ascii(text_in[63:60]);
-            4'd1: current_char = hex_ascii(text_in[59:56]);
-            4'd2: current_char = hex_ascii(text_in[55:52]);
-            4'd3: current_char = hex_ascii(text_in[51:48]);
-            4'd4: current_char = hex_ascii(text_in[47:44]);
-            4'd5: current_char = hex_ascii(text_in[43:40]);
-            4'd6: current_char = hex_ascii(text_in[39:36]);
-            4'd7: current_char = hex_ascii(text_in[35:32]);
-            4'd8: current_char = hex_ascii(text_in[31:28]);
-            4'd9: current_char = hex_ascii(text_in[27:24]);
-            4'd10: current_char = hex_ascii(text_in[23:20]);
-            4'd11: current_char = hex_ascii(text_in[19:16]);
-            4'd12: current_char = hex_ascii(text_in[15:12]);
-            4'd13: current_char = hex_ascii(text_in[11:8]);
-            4'd14: current_char = hex_ascii(text_in[7:4]);
-            default: current_char = hex_ascii(text_in[3:0]);
+        case (init_nib_idx)
+            2'd0: nib_val = 4'h3;
+            2'd1: nib_val = 4'h3;
+            2'd2: nib_val = 4'h3;
+            default: nib_val = 4'h2;
         endcase
     end
 
+    // Init commands: 0x28 (Function Set), 0x0C (Display ON), 0x01 (Clear), 0x06 (Entry Mode)
+    reg [7:0] init_cmd_byte;
+    always @* begin
+        case (init_cmd_idx)
+            2'd0: init_cmd_byte = 8'h28;
+            2'd1: init_cmd_byte = 8'h0C;
+            2'd2: init_cmd_byte = 8'h01;
+            default: init_cmd_byte = 8'h06;
+        endcase
+    end
+
+    wire is_cmd_step  = (step == 6'd0) || (step == 6'd17);
+    wire is_data_step = !is_cmd_step;
+    wire [7:0] screen_byte = (step == 6'd0)  ? 8'h80 :
+                             (step == 6'd17) ? 8'hC0 : char_ascii;
+    wire screen_rs = is_data_step;
+
+    wire [7:0] cur_byte = in_init_seq ? init_cmd_byte : screen_byte;
+    wire       cur_rs   = in_init_seq ? 1'b0          : screen_rs;
+
     always @(posedge clk) begin
-        lcd_e  <= 1'b0;
-        lcd_rw <= 1'b0;
+        frame_done <= 1'b0;
 
         if (reset) begin
-            state      <= POWER_UP;
-            timer      <= 20'd0;
-            char_index <= 4'd0;
-            lcd_rs     <= 1'b0;
-            lcd_data   <= 4'd0;
-        end else if (refresh && state == WAIT) begin
-            char_index <= 4'd0;
-            state      <= SEND_HIGH;
-        end else if (timer != 20'd0) begin
-            timer <= timer - 1'b1;
-        end else begin
-            case (state)
-                POWER_UP: begin
-                    lcd_rs   <= 1'b0;
-                    lcd_data <= 4'h3;
-                    lcd_e    <= 1'b1;
-                    timer    <= 20'd200000; // 20 ms @ 10 MHz
-                    state    <= INIT_1;
-                end
-                INIT_1: begin
-                    lcd_rs   <= 1'b0;
-                    lcd_data <= 4'h3;
-                    lcd_e    <= 1'b1;
-                    timer    <= 20'd50000;  // 5 ms @ 10 MHz
-                    state    <= INIT_2;
-                end
-                INIT_2: begin
-                    lcd_rs   <= 1'b0;
-                    lcd_data <= 4'h3;
-                    lcd_e    <= 1'b1;
-                    timer    <= 20'd5000;   // 500 us @ 10 MHz
-                    state    <= INIT_3;
-                end
-                INIT_3: begin
-                    lcd_rs   <= 1'b0;
-                    lcd_data <= 4'h2;
-                    lcd_e    <= 1'b1;
-                    timer    <= 20'd5000;   // 500 us @ 10 MHz
-                    state    <= INIT_4;
-                end
-                INIT_4: begin
-                    lcd_rs   <= 1'b0;
-                    lcd_data <= 4'h2;
-                    lcd_e    <= 1'b1;
-                    timer    <= 20'd5000;
-                    state    <= INIT_5;
-                end
-                INIT_5: begin
-                    lcd_rs   <= 1'b0;
-                    lcd_data <= 4'h8;
-                    lcd_e    <= 1'b1;
-                    timer    <= 20'd5000;
-                    state    <= WAIT;
-                end
-                SEND_HIGH: begin
-                    lcd_rs   <= 1'b1;
-                    lcd_data <= current_char[7:4];
-                    lcd_e    <= 1'b1;
-                    timer    <= 20'd5;      // 500 ns pulse width
-                    state    <= SEND_LOW;
-                end
-                SEND_LOW: begin
-                    lcd_rs   <= 1'b1;
-                    lcd_data <= current_char[3:0];
-                    lcd_e    <= 1'b1;
-                    timer    <= 20'd500;    // 50 us write cycle
-                    if (char_index == 4'd15) begin
-                        state <= WAIT;
-                    end else begin
-                        char_index <= char_index + 1'b1;
-                        state      <= SEND_HIGH;
+            state        <= S_PWR_WAIT;
+            init_nib_idx <= 2'd0;
+            init_cmd_idx <= 2'd0;
+            in_init_seq  <= 1'b1;
+            step         <= 6'd0;
+            char_index   <= 5'd0;
+            timer        <= 12'd2000; // 20 ms power-on wait (2000 * 10 us)
+            lcd_rs       <= 1'b0;
+            lcd_e        <= 1'b0;
+            lcd_data     <= 4'd0;
+        end else if (tick_10us) begin
+            lcd_e <= 1'b0;
+
+            if (timer != 12'd0) begin
+                timer <= timer - 1'b1;
+            end else begin
+                case (state)
+                    // 1. Power-on wait
+                    S_PWR_WAIT: begin
+                        lcd_rs       <= 1'b0;
+                        lcd_data     <= 4'h3;
+                        lcd_e        <= 1'b1;
+                        timer        <= 12'd500;
+                        init_nib_idx <= 2'd1;
+                        state        <= S_INIT_NIB;
                     end
-                end
-                default: begin
-                    state <= WAIT;
-                end
-            endcase
+
+                    // 2. Initial nibble sequence (0x3, 0x3, 0x2)
+                    S_INIT_NIB: begin
+                        lcd_rs   <= 1'b0;
+                        lcd_data <= nib_val;
+                        lcd_e    <= 1'b1;
+                        timer    <= 12'd20;
+
+                        if (init_nib_idx == 2'd3) begin
+                            init_cmd_idx <= 2'd0;
+                            in_init_seq  <= 1'b1;
+                            state        <= S_INIT_CMD;
+                        end else begin
+                            init_nib_idx <= init_nib_idx + 1'b1;
+                        end
+                    end
+
+                    // 3. Init command
+                    S_INIT_CMD: begin
+                        state <= S_SEND_HIGH;
+                    end
+
+                    // 4. Idle
+                    S_IDLE: begin
+                        step       <= 6'd0;
+                        char_index <= 5'd0;
+                        state      <= S_SEND_HIGH;
+                    end
+
+                    // 5. Send High Nibble
+                    S_SEND_HIGH: begin
+                        lcd_rs   <= cur_rs;
+                        lcd_data <= cur_byte[7:4];
+                        lcd_e    <= 1'b1;
+                        timer    <= 12'd1;
+                        state    <= S_SEND_LOW;
+                    end
+
+                    // 6. Send Low Nibble
+                    S_SEND_LOW: begin
+                        lcd_rs   <= cur_rs;
+                        lcd_data <= cur_byte[3:0];
+                        lcd_e    <= 1'b1;
+                        timer    <= 12'd1;
+                        state    <= S_EXEC_WAIT;
+                    end
+
+                    // 7. Execution Delay & Step Sequencer
+                    S_EXEC_WAIT: begin
+                        timer <= (cur_byte == 8'h01 && !cur_rs) ? 12'd200 : 12'd5;
+
+                        if (in_init_seq) begin
+                            if (init_cmd_idx == 2'd3) begin
+                                init_cmd_idx <= 2'd0;
+                                in_init_seq  <= 1'b0;
+                                state        <= S_IDLE;
+                                timer        <= 12'd2500;
+                            end else begin
+                                init_cmd_idx <= init_cmd_idx + 1'b1;
+                                state        <= S_INIT_CMD;
+                            end
+                        end else begin
+                            if (is_data_step) begin
+                                char_index <= char_index + 1'b1;
+                            end
+
+                            if (step == 6'd33) begin
+                                step       <= 6'd0;
+                                char_index <= 5'd0;
+                                state      <= S_IDLE;
+                                timer      <= 12'd2500;
+                                frame_done <= 1'b1;
+                            end else begin
+                                step  <= step + 1'b1;
+                                state <= S_SEND_HIGH;
+                            end
+                        end
+                    end
+
+                    default: state <= S_IDLE;
+                endcase
+            end
         end
     end
+
 endmodule

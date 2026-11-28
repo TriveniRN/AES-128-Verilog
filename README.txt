@@ -35,8 +35,13 @@ Wrapper input protocol:
 * enter 32 hexadecimal digits for the 128-bit data block;
 * enter 32 hexadecimal digits for the 128-bit key;
 * press keypad value `E` to encrypt;
-* after completion, press `0` to display ciphertext digits 0-15 or `1` to
-  display ciphertext digits 16-31 on the 16x1 LCD.
+* the LCD shows the plaintext while it is entered, the key while it is
+  entered, then the 32 ciphertext hexadecimal digits after encryption.
+  Press keypad value `F` in the ready or completed state to start over.
+
+The hardware wrapper stores keypad input directly in the AES core's state and
+key registers to reduce FPGA logic usage. The original plaintext and key are
+not retained after encryption; only the ciphertext is displayed when done.
 
 The wrapper has no separate user reset input; pressing the board PROG button
 reconfigures the FPGA and restarts the design. The LCD uses 4-bit mode:
